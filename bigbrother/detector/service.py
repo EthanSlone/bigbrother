@@ -15,6 +15,7 @@ import numpy as np
 
 from ..config import Camera, Config
 from ..events_db import EventStore
+from ..motion_db import level_of
 from ..mqtt import Publisher, restart_on_config_change
 from .events import EventManager
 from .frames import FrameSource
@@ -36,9 +37,11 @@ class ViewState:
 
 
 class CameraWorker(threading.Thread):
-    def __init__(self, cam: Camera, url: str, model, store: EventStore, data_dir: Path, publish):
+    def __init__(self, cam: Camera, url: str, model, store: EventStore, data_dir: Path, publish,
+                 motion_log=None):
         super().__init__(name=f"detect-{cam.id}", daemon=True)
         self.cam = cam
+        self.motion_log = motion_log   # activity graph on the Recordings timeline
         s = cam.detect
         # Decode at the preview rate; analyse every `_every`-th frame (e.g. 15 fps -> 5 fps = every 3rd).
         decode_fps = max(s.fps, s.live_fps)
@@ -81,6 +84,9 @@ class CameraWorker(threading.Thread):
 
     def _process(self, img: np.ndarray, ts: float) -> None:
         m, _ = self.pipeline.process(img, ts)
+        if self.motion_log is not None and not m.lighting_change:   # lights switching on isn't movement
+            h, w = img.shape[:2]
+            self.motion_log.add(self.cam.id, ts, level_of(m.boxes + m.small_boxes, w, h))
         self.view = ViewState(ts=ts, tracks=[self._track_view(t) for t in self.tracker.tracks],
                               motion=m.boxes)
 
@@ -140,6 +146,8 @@ def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
         if mqtt:
             mqtt.publish(topic, payload, retain=retain)
 
+    from ..motion_db import MotionLog
+    motion_log = MotionLog(db_path)
     workers = []
     for cam in cfg.cameras.values():
         if not cam.detect.enabled:
@@ -147,7 +155,7 @@ def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
             continue
         if not cam.sub:
             log.warning("[%s] no substream: detecting on the main stream (more CPU)", cam.id)
-        w = CameraWorker(cam, cfg.restream_url(cam.detect_stream), model, store, data_dir, publish)
+        w = CameraWorker(cam, cfg.restream_url(cam.detect_stream), model, store, data_dir, publish, motion_log)
         w.start()
         workers.append(w)
 
@@ -184,6 +192,7 @@ def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
             w.stop()
         for w in workers:
             w.join(timeout=10)
+        motion_log.close()
         model.shutdown()
         if mqtt:
             mqtt.stop()

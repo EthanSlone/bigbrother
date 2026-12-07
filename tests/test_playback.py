@@ -234,3 +234,29 @@ def test_starred_events_outlive_retention(tmp_path):
     q.keep("a", None)
     Retention(cfg, tmp_path / "rec", RecordingIndex(db), lambda _: 10.0, data_dir=tmp_path, db_path=db).run_once(now)
     assert events.recent() == []
+
+
+def test_motion_log_keeps_peaks_per_second_and_serves_buckets(tmp_path):
+    from bigbrother.motion_db import MotionLog, level_of
+    assert level_of([(0, 0, 64, 36)], 640, 360) == 100          # 1% of the picture
+    assert level_of([(0, 0, 640, 360), (0, 0, 640, 360)], 640, 360) == 10000   # capped
+    t = [0.0]
+    ml = MotionLog(tmp_path / "db.sqlite", flush_seconds=10, clock=lambda: t[0])
+    base = 1_800_000_000
+    ml.add("front", base + 0.2, 50)
+    ml.add("front", base + 0.8, 120)     # same second: the peak is kept
+    ml.add("front", base + 7.5, 30)
+    ml.add("front", base + 9.0, 0)       # quiet seconds aren't stored
+    ml.add("side", base + 1, 999)
+    assert ml.series("front", base, base + 10, 1)[0] == 0   # not flushed yet
+    t[0] = 11
+    ml.add("front", base + 10.1, 5)      # triggers the flush
+    assert ml.series("front", base, base + 10, 1) == [120, 0, 0, 0, 0, 0, 0, 30, 0, 0]
+    assert ml.series("front", base, base + 15, 5) == [120, 30, 5]
+    ml.add("front", base + 0.5, 40)      # a later, smaller value doesn't lower the stored peak
+    ml.flush()
+    assert ml.series("front", base, base + 1, 1) == [120]
+    assert ml.series("side", base, base + 5, 5) == [999]
+    assert ml.delete_older_than(base + 5) == 2      # front at +0 and side at +1
+    assert ml.series("front", base, base + 15, 5) == [0, 30, 5]
+    ml.close()

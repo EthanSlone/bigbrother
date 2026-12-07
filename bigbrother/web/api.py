@@ -302,6 +302,27 @@ async def timeline(request: web.Request) -> web.Response:
     return web.json_response(await asyncio.to_thread(ctx.playback.timeline, cam.id, start, end))
 
 
+_motion_logs: dict = {}
+
+
+async def motion(request: web.Request) -> web.Response:
+    """Activity graph: peak share of the picture that moved, per `step` seconds (0-10000)."""
+    from ..motion_db import MotionLog
+    ctx = request.app[CTX]
+    q = request.query
+    cam = _camera(ctx, q.get("camera", ""))
+    now = time.time()
+    start, end = _float(q, "start") or now - 86400, _float(q, "end") or now
+    step = max(1, int(_float(q, "step") or 5))
+    if (end - start) / step > 20000:
+        raise web.HTTPBadRequest(text="too many buckets: use a bigger step")
+    ml = _motion_logs.get(ctx.db_path)
+    if ml is None:
+        ml = _motion_logs[ctx.db_path] = MotionLog(ctx.db_path)
+    levels = await asyncio.to_thread(ml.series, cam.id, start, end, step)
+    return web.json_response({"start": int(start), "step": step, "levels": levels})
+
+
 async def segments(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     q = request.query
@@ -377,6 +398,7 @@ def register(app: web.Application) -> None:
     r.add_get("/media/clip/{id}.mp4", clip)
     r.add_get("/media/frame/{cam}.jpg", frame)
     r.add_get("/api/timeline", timeline)
+    r.add_get("/api/motion", motion)
     r.add_get("/api/segments", segments)
     r.add_get("/media/recording/{id:\\d+}.mp4", recording)
     r.add_get("/media/export.mp4", download)

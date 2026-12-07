@@ -63,6 +63,13 @@ Open **http://<server>:8090** (set `WEB_PORT` in `.env` to change it).
   any moment; playback continues across the 1-minute files and skips gaps. "Save 5 minutes"
   downloads an MP4. **All cameras** plays every camera side by side on one clock, at 1×
   to 8×; select a camera to watch it alone from the same moment.
+- **Timeline:** event marks on top, a **movement graph** in the middle (how much of the
+  picture moved, every second, whether or not anything was detected; motion masks apply),
+  and what was recorded along the bottom. Zoom from the whole day down to one minute with
+  the buttons, the mouse wheel (Shift+wheel moves along) or a pinch; hover for the time and
+  how much moved. **Keyboard:** Space/K play-pause, ←/→ 5 s (Shift: 1 min), `,`/`.` one
+  frame, `[`/`]` speed, N/Shift+N next/previous event, M/Shift+M next/previous movement,
+  +/− zoom, 0 whole day, Home/End, F full screen, ? for the list.
 - **Phone:** install it as an app. Android: the app offers **Install BigBrother** (or Chrome's
   ⋮ menu → Install app). iPhone: Share → Add to Home Screen, in Safari or Chrome (then sign in once inside the app: it has its own sign-in). It opens full screen
   from its own icon, with shortcuts to Events and all-camera Recordings.

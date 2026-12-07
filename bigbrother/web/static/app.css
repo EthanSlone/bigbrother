@@ -225,15 +225,23 @@ dialog.sheet::backdrop{background:rgba(5,10,15,.72)}
 .mmsg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mist);font-size:var(--step--1)}
 .mcell.empty video{visibility:hidden}
 .mctl{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:10px}
-.mctl[hidden]{display:none}
 .mctl .btn svg{width:16px;height:16px}
 @media (max-width:640px){.multi{grid-template-columns:1fr 1fr;gap:4px}.mname{font-size:11px;left:4px;top:4px}}
 .player .msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mist);padding:20px;text-align:center}
 .clock{display:flex;align-items:baseline;gap:14px;margin:12px 0 8px}
 .clock b{font-size:var(--step-2)}
-.scrub{position:relative;height:56px;background:#14202A;border-radius:var(--r-s);cursor:pointer;touch-action:none;user-select:none;overflow:hidden}
-.scrub .rec{position:absolute;top:14px;bottom:14px;background:#3A5163;border-radius:2px}
-.scrub .tick{position:absolute;border:0;cursor:pointer;top:6px;bottom:6px;width:3px;min-width:3px;border-radius:2px;background:var(--k,var(--mist));padding:0}
+/* Timeline, top to bottom: events band, movement graph, recorded strip. */
+.scrub{position:relative;height:88px;background:#14202A;border-radius:var(--r-s);cursor:pointer;touch-action:none;user-select:none;overflow:hidden}
+.scrub .act{position:absolute;left:0;right:0;top:22px;bottom:8px;width:100%;height:calc(100% - 30px);pointer-events:none}
+.scrub .rec{position:absolute;bottom:2px;height:4px;background:#3A5163;border-radius:2px}
+.scrub .tick{position:absolute;border:0;cursor:pointer;top:5px;height:12px;width:3px;min-width:3px;border-radius:2px;background:var(--k,var(--mist));padding:0}
+.scrub-legend{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin:2px 0 0;font-size:var(--step--1)}
+.scrub-legend .lg{display:inline-block;width:14px;height:8px;border-radius:2px;margin-right:-8px}
+.lg.ev{background:linear-gradient(90deg,var(--lamp) 0 34%,var(--cyan) 34% 67%,var(--lilac) 67%)} .lg.mo{background:#7F98AB} .lg.rc{background:#3A5163;height:4px}
+dl.keys{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:6px 0 4px;align-items:center}
+dl.keys dt{white-space:nowrap} dl.keys dd{margin:0;color:var(--mist)}
+kbd{font:inherit;font-size:var(--step--1);background:var(--deck);border:1px solid var(--rule);border-bottom-width:2px;border-radius:5px;padding:1px 7px}
+.mctl .spacer{flex:1}
 .scrub .head{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);pointer-events:none}
 .scrub .head::after{content:"";position:absolute;top:-1px;left:-5px;border:6px solid transparent;border-top-color:var(--ink)}
 .scrub .hover{position:absolute;top:0;bottom:0;width:1px;background:rgba(230,237,242,.45);pointer-events:none}

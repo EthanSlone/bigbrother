@@ -6,10 +6,18 @@ let multi = null;
 const remember = v => { try { localStorage.setItem('bb.rec.cam', v); } catch { /* private mode */ } };
 const remembered = () => { try { return localStorage.getItem('bb.rec.cam'); } catch { return null; } };
 
-const ZOOMS = [24, 6, 1];
-let root, shell, timer;
-let cam, dayStart, zoom = 24, playhead = null, tl = null;
+// Timeline zoom: the whole day down to one minute. The window (view) is independent of the
+// playhead and follows it when playback runs off the edge.
+const ZOOMS = [[86400, '24 h'], [21600, '6 h'], [3600, '1 h'], [900, '15 m'], [300, '5 m'], [60, '1 m']];
+const MIN_SPAN = 30, DAY = 86400;
+const RATES = [0.25, 0.5, 1, 2, 4, 8];
+let root, shell, timer, keyHandler, fineTimer;
+let cam, dayStart, view = {a: 0, span: DAY}, playhead = null, tl = null;
 let segs = [], si = -1, pendingOffset = 0, dragging = false;
+let rate = 1, frameDur = 0.05;
+// Motion activity (0-10000 = share of the picture that moved): the whole day in 5 s steps,
+// plus 1 s detail around what's on screen when zoomed in to an hour or less.
+let mDay = null, mFine = null;
 
 const now = () => Date.now() / 1000;
 const startOfDay = ts => { const d = new Date(ts * 1000); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000; };
@@ -24,7 +32,7 @@ export async function mount(view, route, sh) {
       <span class="daynav"><button class="btn quiet" id="prev" aria-label="Previous day">${ICON.back}</button>
       <input type="date" id="day" aria-label="Day">
       <button class="btn quiet" id="next" aria-label="Next day" style="transform:scaleX(-1)">${ICON.back}</button></span>
-      <div class="seg" id="zoom" role="group" aria-label="Timeline zoom">${ZOOMS.map(z => `<button data-z="${z}" aria-pressed="${z === zoom}">${z} h</button>`).join('')}</div>
+      <div class="seg" id="zoom" role="group" aria-label="Timeline zoom">${ZOOMS.map(([z, t]) => `<button data-z="${z}" aria-pressed="${z === DAY}">${t}</button>`).join('')}</div>
       <button class="btn" id="latest">Latest</button>
       <div class="spacer"></div>
       <button class="btn" id="miss" title="Something was in view here but wasn't detected">Report a missed detection</button>
@@ -39,12 +47,24 @@ export async function mount(view, route, sh) {
       <div style="display:flex;gap:10px"><button class="btn primary" value="send">Report it</button><button class="btn quiet" value="cancel">Cancel</button></div>
     </form></dialog>
     <div class="player"><video id="v" playsinline controls></video><div class="multi" id="multi" hidden></div><div class="msg" id="pmsg" hidden></div></div>
-    <div class="mctl" id="mctl" hidden><button class="btn" id="mplay" aria-pressed="false">${ICON.play}<span>Play</span></button>
-      <div class="seg" id="mrate" role="group" aria-label="Speed">${[1, 2, 4, 8].map(r => `<button data-r="${r}" aria-pressed="${r === 1}">${r}×</button>`).join('')}</div>
-      <span class="muted">Select a camera to watch it on its own.</span></div>
+    <div class="mctl"><button class="btn" id="mplay" aria-pressed="false" hidden>${ICON.play}<span>Play</span></button>
+      <div class="seg" id="mrate" role="group" aria-label="Speed">${RATES.map(r => `<button data-r="${r}" aria-pressed="${r === 1}">${r === 0.25 ? '¼' : r === 0.5 ? '½' : r}×</button>`).join('')}</div>
+      <span class="muted" id="mhint" hidden>Select a camera to watch it on its own.</span>
+      <span class="spacer"></span><button class="btn quiet wide-only" id="keys" title="Keyboard shortcuts (?)">Keyboard shortcuts</button></div>
     <div class="clock"><b id="clock">–</b><span class="muted" id="clockday"></span></div>
-    <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Recording timeline"></div>
+    <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Recording timeline. Scroll or pinch to zoom."></div>
+    <dialog class="sheet" id="keydlg" style="width:min(520px,94vw)" aria-labelledby="keys-title"><div class="form" style="padding:18px 20px">
+      <h2 id="keys-title" style="font-size:var(--step-1);margin:0">Keyboard shortcuts</h2>
+      <dl class="keys">${[['Space or K', 'Play or pause'], ['← →', 'Back or forward 5 seconds'], ['Shift + ← →', 'Back or forward 1 minute'],
+        [', .', 'One frame back or forward (pauses)'], ['[ ]', 'Slower or faster'], ['N, Shift + N', 'Next or previous event'],
+        ['M, Shift + M', 'Next or previous movement, detected or not'], ['+ −', 'Zoom the timeline in or out'], ['0', 'Show the whole day'],
+        ['Home, End', 'Start of the day, latest recording'], ['F', 'Full screen'], ['?', 'This list']]
+        .map(([k, d]) => `<dt>${k.split(', ').map(x => `<kbd>${esc(x)}</kbd>`).join(' ')}</dt><dd>${esc(d)}</dd>`).join('')}</dl>
+      <div><button class="btn" id="keys-x" type="button">Close</button></div></div></dialog>
     <div class="axis" id="axis"></div>
+    <p class="scrub-legend muted"><span class="lg ev"></span>Events (coloured by object) <span class="lg mo"></span>Movement <span class="lg rc"></span>Recorded
+      <span class="wide-only">· Scroll to zoom, Shift+scroll to move along</span></p>
+
     <section class="rec-events"><h2>Events in view</h2><div class="chips" id="evlist"></div></section>
     <div class="tip" id="tip" hidden></div>`;
 
@@ -60,17 +80,17 @@ export async function mount(view, route, sh) {
 
   $('#cam', root).onchange = e => { cam = e.target.value; remember(cam); syncUrl(); setMode(); reload(playhead); };
   $('#mplay', root).onclick = () => { if (multi) { multi.setPlaying(!multi.playing); showMultiPlaying(); } };
-  for (const b of $$('#mrate button', root)) b.onclick = () => { if (multi) multi.setRate(+b.dataset.r);
-    for (const x of $$('#mrate button', root)) x.setAttribute('aria-pressed', x === b); };
-  root.addEventListener('keydown', e => { if (multi && e.key === ' ' && !e.target.closest('input,select,button,video')) {
-    e.preventDefault(); multi.setPlaying(!multi.playing); showMultiPlaying(); } });
+  for (const b of $$('#mrate button', root)) b.onclick = () => setRate(+b.dataset.r);
+  $('#keys', root).onclick = () => $('#keydlg', root).showModal();
+  $('#keys-x', root).onclick = () => $('#keydlg', root).close();
+  keyHandler = onKey;
+  document.addEventListener('keydown', keyHandler);
   $('#day', root).onchange = e => { const [y, m, d] = e.target.value.split('-').map(Number);
     if (!y) return; dayStart = new Date(y, m - 1, d).getTime() / 1000; syncUrl(); reload(null); };
   $('#prev', root).onclick = () => shiftDay(-1);
   $('#next', root).onclick = () => shiftDay(1);
   $('#latest', root).onclick = () => { dayStart = startOfDay(now()); $('#day', root).value = isoDay(dayStart); reload(null, true); };
-  for (const b of $$('#zoom button', root)) b.onclick = () => { zoom = +b.dataset.z;
-    for (const x of $$('#zoom button', root)) x.setAttribute('aria-pressed', x === b); draw(); };
+  for (const b of $$('#zoom button', root)) b.onclick = () => setSpan(+b.dataset.z, playhead ?? view.a + view.span / 2, 0.5);
   $('#save', root).onclick = save;
   $('#miss', root).onclick = () => {
     if (cam === ALL) { toast('Pick the camera first: select it in the grid.'); return; }
@@ -91,9 +111,11 @@ export async function mount(view, route, sh) {
 
   const v = $('#v', root);
   v.addEventListener('loadedmetadata', () => {
+    v.playbackRate = v.defaultPlaybackRate = rate;
     if (pendingOffset) { v.currentTime = Math.min(pendingOffset, Math.max(0, v.duration - 0.3)); pendingOffset = 0; }
   });
   v.addEventListener('ended', nextSegment);
+  measureFrames(v);
   v.addEventListener('timeupdate', () => {
     if (!root || si < 0 || dragging) return;
     playhead = segs[si].start + v.currentTime;
@@ -113,7 +135,8 @@ export async function mount(view, route, sh) {
   wireScrub();
   setMode();
   await reload(t, !t);
-  timer = setInterval(() => { if (!document.hidden && dayStart === startOfDay(now())) loadTimeline(); }, 30000);
+  timer = setInterval(() => { if (!document.hidden && dayStart === startOfDay(now())) { loadTimeline(); loadMotion(); } }, 30000);
+  addEventListener('resize', draw);
 }
 
 export function update(route) {
@@ -126,7 +149,9 @@ export function update(route) {
 }
 
 export function unmount() {
-  clearInterval(timer);
+  clearInterval(timer); clearTimeout(fineTimer);
+  document.removeEventListener('keydown', keyHandler);
+  removeEventListener('resize', draw);
   if (multi) { multi.destroy(); multi = null; }
   const v = root && $('#v', root);
   if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
@@ -145,7 +170,11 @@ function shiftDay(n) {
 }
 
 async function reload(t, latest = false) {
-  segs = []; si = -1;
+  segs = []; si = -1; mDay = mFine = null;
+  view = {a: dayStart, span: view.span};
+  if (view.span < DAY && (t || latest)) view.a = (t || now()) - view.span / 2;
+  clampView();
+  loadMotion();
   await loadTimeline();
   if (!tl) return;
   if (t && t >= dayStart && t < dayStart + 86400) return seek(t, true);
@@ -181,11 +210,12 @@ async function loadTimeline() {
 // One camera with its own controls, or all of them in a grid on one clock.
 function setMode() {
   const all = cam === ALL, v = $('#v', root);
-  $('#multi', root).hidden = !all; v.hidden = all; $('#mctl', root).hidden = !all;
+  $('#multi', root).hidden = !all; v.hidden = all; $('#mplay', root).hidden = !all; $('#mhint', root).hidden = !all;
   $('.player', root).classList.toggle('grid', all);
   $('.player', root).style.setProperty('--rows', Math.ceil(state.cameras.length / 2));
   if (all && !multi) {
     v.pause(); v.removeAttribute('src'); v.load(); segs = []; si = -1;
+    setTimeout(() => multi && multi.setRate(rate));
     multi = new MultiView($('#multi', root), state.cameras, {
       onTime: t => { if (dragging || t == null) return; playhead = t;
         if (playhead >= dayStart + 86400) { dayStart = startOfDay(playhead); $('#day', root).value = isoDay(dayStart); loadTimeline(); }
@@ -202,19 +232,93 @@ function showMultiPlaying() {
                               : `${ICON.play}<span>Play</span>`;
 }
 
-function win() {
-  const span = zoom * 3600;
-  if (zoom === 24 || playhead == null) return [dayStart, dayStart + span];
-  let a = playhead - span / 2;
-  a = Math.max(dayStart, Math.min(a, dayStart + 86400 - span));
-  return [a, a + span];
+function clampView() {
+  view.span = Math.min(DAY, Math.max(MIN_SPAN, view.span));
+  view.a = Math.max(dayStart, Math.min(view.a, dayStart + DAY - view.span));
 }
+function win() { return [view.a, view.a + view.span]; }
+
+// Zoom so that time `t` stays at the same place (fraction `at` across the timeline).
+function setSpan(span, t, at) {
+  view.span = Math.min(DAY, Math.max(MIN_SPAN, span));
+  view.a = t - at * view.span;
+  clampView();
+  for (const x of $$('#zoom button', root)) x.setAttribute('aria-pressed', Math.abs(+x.dataset.z - view.span) < 1);
+  draw();
+  scheduleFine();
+}
+
+// ---------- motion activity ----------
+const camsShown = () => cam === ALL ? state.cameras.map(c => c.id) : [cam];
+const mergeMax = rs => rs.reduce((m, r) => { if (!m) return {...r, levels: [...r.levels]};
+  r.levels.forEach((v, i) => { if (v > m.levels[i]) m.levels[i] = v; }); return m; }, null);
+
+async function loadMotion() {
+  const day = dayStart, c = cam;
+  try {
+    const rs = await Promise.all(camsShown().map(id =>
+      api(`/api/motion?camera=${encodeURIComponent(id)}&start=${day}&end=${day + DAY}&step=5`)));
+    if (day !== dayStart || c !== cam) return;
+    mDay = mergeMax(rs);
+    drawActivity();
+  } catch { /* the graph is optional */ }
+  scheduleFine();
+}
+
+function scheduleFine() {
+  clearTimeout(fineTimer);
+  if (view.span > 3600) return;
+  fineTimer = setTimeout(async () => {
+    const pad = view.span * 0.5, a = Math.floor(view.a - pad), b = Math.ceil(view.a + view.span + pad), c = cam;
+    if (mFine && mFine.cam === c && mFine.start <= view.a && mFine.start + mFine.levels.length >= view.a + view.span) return;
+    try {
+      const rs = await Promise.all(camsShown().map(id => api(`/api/motion?camera=${encodeURIComponent(id)}&start=${a}&end=${b}&step=1`)));
+      if (c !== cam) return;
+      mFine = {...mergeMax(rs), cam: c};
+      drawActivity();
+    } catch { /* keep the coarse graph */ }
+  }, 200);
+}
+
+// Peak movement between t0 and t1, from the finest data that covers it.
+function levelBetween(t0, t1) {
+  const src = mFine && mFine.cam === cam && t0 >= mFine.start && t1 <= mFine.start + mFine.levels.length * mFine.step ? mFine : mDay;
+  if (!src) return 0;
+  const i0 = Math.max(0, Math.floor((t0 - src.start) / src.step)), i1 = Math.min(src.levels.length, Math.max(i0 + 1, Math.ceil((t1 - src.start) / src.step)));
+  let m = 0;
+  for (let i = i0; i < i1; i++) if (src.levels[i] > m) m = src.levels[i];
+  return m;
+}
+// Log scale: a person across the yard (~0.1% of the picture) still shows, a truck doesn't flatten everything.
+const heightOf = l => l <= 0 ? 0 : Math.max(0.1, Math.min(1, Math.log10(1 + l) / 4));
+const pctText = l => l >= 1000 ? `${Math.round(l / 100)}%` : l >= 10 ? `${(l / 100).toFixed(1)}%` : l > 0 ? 'under 0.1%' : 'none';
+
+function drawActivity() {
+  const c = root && $('#scrub canvas', root);
+  if (!c) return;
+  const dpr = devicePixelRatio || 1, w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  if (!mDay && !mFine) return;
+  const [a, b] = win(), per = (b - a) / w, col = Math.max(1, Math.round(dpr));
+  g.fillStyle = '#7F98AB';
+  for (let x = 0; x < w; x += col) {
+    const l = levelBetween(a + x * per, a + (x + col) * per);
+    if (!l) continue;
+    const bh = Math.max(dpr, heightOf(l) * h);
+    g.fillRect(x, h - bh, col, bh);
+  }
+}
+
+// ---------- timeline ----------
+const STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600];
 
 function draw() {
   if (!root || !tl) return;
   const [a, b] = win(), pct = t => ((t - a) / (b - a) * 100);
   const clip = (s, e) => [Math.max(s, a), Math.min(e, b)];
-  let html = '';
+  let html = '<canvas class="act" aria-hidden="true"></canvas>';
   for (const [s, e] of tl.recorded) {
     const [x, y] = clip(s, e); if (y <= x) continue;
     html += `<i class="rec" style="left:${pct(x)}%;width:${Math.max(0.12, pct(y) - pct(x))}%"></i>`;
@@ -226,14 +330,17 @@ function draw() {
       style="left:${pct(x)}%;width:${Math.max(0, pct(y) - pct(x))}%"></button>`;
   }
   html += '<i class="hover" hidden></i><i class="head" hidden></i>';
-  $('#scrub', root).innerHTML = html;
+  const scrub = $('#scrub', root);
+  scrub.innerHTML = html;
+  drawActivity();
 
-  const narrow = $('#scrub', root).clientWidth < 600;   // fewer labels on phones so they don't run together
-  const step = zoom === 24 ? (narrow ? 6 : 3) * 3600 : zoom === 6 ? (narrow ? 2 : 1) * 3600 : (narrow ? 1200 : 600);
+  const width = scrub.clientWidth || 600, minPx = width < 600 ? 90 : 80;
+  const step = STEPS.find(st => st / (b - a) * width >= minPx) || 21600;
+  const fmt = step < 60 ? timeSec : timeOf;
   let ticks = '';
   for (let t = Math.ceil(a / step) * step; t <= b; t += step) {
     const p = pct(t); if (p < 3 || p > 97) continue;
-    ticks += `<span style="left:${p}%">${timeOf(t)}</span>`;
+    ticks += `<span style="left:${p}%">${fmt(t)}</span>`;
   }
   $('#axis', root).innerHTML = ticks;
   $('#evlist', root).innerHTML = inView.length ? inView.slice(0, 60).map(e =>
@@ -247,10 +354,15 @@ function drawHead() {
   if (!root) return;
   const head = $('#scrub .head', root);
   if (!head) return;
-  const [a, b] = win();
+  let [a, b] = win();
+  if (playhead != null && !dragging && (playhead < a || playhead > b) && playhead >= dayStart && playhead < dayStart + DAY) {
+    // Playback ran off the edge: move the window along with it.
+    view.a = playhead - (playhead > b ? 0.1 : 0.9) * view.span;
+    clampView(); draw(); scheduleFine();
+    return;
+  }
   if (playhead == null || playhead < a || playhead > b) {
     head.hidden = true;
-    if (playhead != null && zoom !== 24) draw();
   } else {
     head.hidden = false;
     head.style.left = `${(playhead - a) / (b - a) * 100}%`;
@@ -269,29 +381,194 @@ function timeAt(x) {
 
 function wireScrub() {
   const s = $('#scrub', root), tip = $('#tip', root);
+  const pts = new Map();   // pointers down: one drags the playhead, two pinch-zoom
+  let pinch = null;
   s.addEventListener('pointerdown', e => {
-    dragging = true; s.setPointerCapture(e.pointerId);
-    const t = e.target.dataset.t ? +e.target.dataset.t - 3 : timeAt(e.clientX);
-    playhead = t; drawHead();
+    s.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, e.clientX);
+    if (pts.size === 2) {        // second finger: stop scrubbing, start pinching
+      dragging = false;
+      const [x1, x2] = [...pts.values()];
+      pinch = {d: Math.abs(x2 - x1) || 1, span: view.span, t: timeAt((x1 + x2) / 2), r: s.getBoundingClientRect()};
+      return;
+    }
+    dragging = true;
+    playhead = e.target.dataset.t ? +e.target.dataset.t - 3 : timeAt(e.clientX);
+    drawHead();
   });
   s.addEventListener('pointermove', e => {
+    if (pts.has(e.pointerId)) pts.set(e.pointerId, e.clientX);
+    if (pinch && pts.size === 2) {
+      const [x1, x2] = [...pts.values()], mid = (x1 + x2) / 2;
+      view.span = Math.min(DAY, Math.max(MIN_SPAN, pinch.span * pinch.d / (Math.abs(x2 - x1) || 1)));
+      view.a = pinch.t - (mid - pinch.r.left) / pinch.r.width * view.span;
+      clampView(); draw(); scheduleFine();
+      return;
+    }
     const t = timeAt(e.clientX), hov = $('.hover', s), r = s.getBoundingClientRect();
     hov.hidden = false; hov.style.left = `${e.clientX - r.left}px`;
-    tip.hidden = false; tip.textContent = e.target.dataset.t ? `${labelName((e.target.className.match(/k-(\w+)/) || [])[1] || '')} ${timeOf(+e.target.dataset.t)}` : timeSec(t);
-    tip.style.left = `${e.clientX + 12}px`; tip.style.top = `${r.top - 30}px`;
+    const px = (b => (b[1] - b[0]) / r.width)(win());
+    tip.hidden = false;
+    tip.textContent = e.target.dataset.t ? `${labelName((e.target.className.match(/k-(\w+)/) || [])[1] || '')} ${timeOf(+e.target.dataset.t)}`
+      : `${timeSec(t)} · movement ${pctText(levelBetween(t - 2 * px, t + 2 * px))}`;
+    tip.style.left = `${Math.min(e.clientX + 12, innerWidth - 220)}px`; tip.style.top = `${r.top - 30}px`;
     if (dragging) { playhead = t; drawHead(); }
   });
   s.addEventListener('pointerleave', () => { tip.hidden = true; const h = $('.hover', s); if (h) h.hidden = true; });
-  const end = () => { if (!dragging) return; dragging = false; seek(playhead, true); };
+  const end = e => {
+    pts.delete(e.pointerId);
+    if (pinch) { if (pts.size < 2) pinch = null; return; }
+    if (!dragging) return;
+    dragging = false; seek(playhead, true);
+  };
   s.addEventListener('pointerup', end);
   s.addEventListener('pointercancel', end);
-  s.addEventListener('keydown', e => {
-    const step = e.shiftKey ? 600 : 10;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      seek((playhead ?? dayStart) + (e.key === 'ArrowRight' ? step : -step), true);
+  // Mouse wheel / trackpad: up-down zooms around the pointer, sideways (or Shift) moves along.
+  s.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = s.getBoundingClientRect(), sideways = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (sideways) {
+      view.a += (e.shiftKey ? e.deltaY || e.deltaX : e.deltaX) / r.width * view.span;
+      clampView(); draw(); scheduleFine();
+    } else {
+      const at = (e.clientX - r.left) / r.width;
+      setSpan(view.span * Math.exp(e.deltaY * (e.deltaMode ? 0.05 : 0.002)), timeAt(e.clientX), at);
     }
+  }, {passive: false});
+}
+
+// ---------- keyboard ----------
+function onKey(e) {
+  if (!root || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest('input, select, textarea, [contenteditable]')) return;
+  const dlg = $('#keydlg', root);
+  if ($('dialog[open]', root) && !(dlg.open && (e.key === '?' || e.key === 'Escape'))) return;
+  const k = e.key, v = $('#v', root);
+  const act = fn => { e.preventDefault(); fn(); };
+  if (k === ' ' || k === 'k' || k === 'K') {
+    if (e.target.closest('button') && k === ' ') return;   // let Space press the focused button
+    return act(togglePlay);
+  }
+  if (k === 'ArrowLeft' || k === 'ArrowRight') {
+    if (e.target.closest('video')) return;   // the video's own controls handle arrows when focused
+    return act(() => jump((k === 'ArrowRight' ? 1 : -1) * (e.shiftKey ? 60 : 5)));
+  }
+  if (k === ',' || k === '.') return act(() => stepFrame(k === '.' ? 1 : -1));
+  if (k === '[' || k === ']') return act(() => { const i = RATES.indexOf(rate); setRate(RATES[Math.max(0, Math.min(RATES.length - 1, i + (k === ']' ? 1 : -1)))], true); });
+  if (k === 'n' || k === 'N') return act(() => nextEvent(k === 'n' ? 1 : -1));
+  if (k === 'm' || k === 'M') return act(() => nextMotion(k === 'm' ? 1 : -1));
+  if (k === '+' || k === '=') return act(() => setSpan(view.span / 2, playhead ?? view.a + view.span / 2, playhead != null ? (playhead - view.a) / view.span : 0.5));
+  if (k === '-' || k === '_') return act(() => setSpan(view.span * 2, playhead ?? view.a + view.span / 2, playhead != null ? (playhead - view.a) / view.span : 0.5));
+  if (k === '0') return act(() => setSpan(DAY, dayStart, 0));
+  if (k === 'Home') return act(() => tl && tl.recorded.length && seek(tl.recorded[0][0], true));
+  if (k === 'End') return act(() => $('#latest', root).click());
+  if (k === 'f' || k === 'F') return act(() => { const el = multi ? $('.player', root) : v;
+    if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen().catch(() => {}); });
+  if (k === '?') return act(() => { if (dlg.open) dlg.close(); else dlg.showModal(); });
+}
+
+function togglePlay() {
+  if (multi) { multi.setPlaying(!multi.playing); showMultiPlaying(); return; }
+  const v = $('#v', root);
+  if (si < 0) { if (playhead != null) seek(playhead, true); return; }
+  if (v.paused) v.play().catch(() => {}); else v.pause();
+}
+
+// Move by `d` seconds: inside the loaded minute it's instant, otherwise load the right one.
+function jump(d) {
+  if (playhead == null) return;
+  const t = playhead + d, v = $('#v', root);
+  if (!multi && si >= 0 && t >= segs[si].start && t < segs[si].end - 0.05 && v.readyState >= 1) {
+    v.currentTime = t - segs[si].start; playhead = t; drawHead(); return;
+  }
+  seek(t, multi ? multi.playing : !v.paused);
+}
+
+function stepFrame(dir) {
+  if (multi) { multi.setPlaying(false); showMultiPlaying(); jump(dir * 0.2); return; }
+  const v = $('#v', root);
+  if (si < 0 || v.readyState < 1) return;
+  v.pause();
+  const t = v.currentTime + dir * frameDur;
+  if (t < 0 || t > v.duration) { jump(dir * frameDur); return; }
+  v.currentTime = t;
+  playhead = segs[si].start + t; drawHead();
+}
+
+// Frame length of what's playing. Two estimates, both never shorter than a real frame: decoded
+// frames per second of video while playing, and the smallest gap between frames shown on
+// screen. The smaller wins, snapped to a common camera rate (a busy device skips frames, which
+// only ever makes an estimate longer).
+const FPS = [5, 8, 10, 12, 12.5, 15, 20, 24, 25, 30, 50, 60];
+const snapDur = d => 1 / FPS.reduce((best, r) => Math.abs(1 / r - d) < Math.abs(1 / best - d) ? r : best);
+function measureFrames(v) {
+  let mark = null, byCount = Infinity, byGap = Infinity;
+  const update = () => { const d = Math.min(byCount, byGap); if (d < 1) frameDur = snapDur(d); };
+  const reset = () => { mark = null; };
+  v.addEventListener('seeking', reset);
+  v.addEventListener('emptied', reset);
+  v.addEventListener('timeupdate', () => {
+    const q = v.getVideoPlaybackQuality && v.getVideoPlaybackQuality();
+    if (!q || v.paused || v.seeking || v.playbackRate !== 1) { mark = null; return; }
+    if (!mark) { mark = {f: q.totalVideoFrames, t: v.currentTime}; return; }
+    const dt = v.currentTime - mark.t, df = q.totalVideoFrames - mark.f;
+    if (dt < 1) return;
+    if (dt < 4 && df > 0) { byCount = dt / df; update(); }
+    mark = {f: q.totalVideoFrames, t: v.currentTime};
   });
+  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+    // Gaps between shown frames are whole frames, or several when frames were skipped, plus a
+    // little timestamp jitter: take the median of the gaps close to the smallest one.
+    let last = null;
+    const gaps = [];
+    const cb = (_, meta) => {
+      if (last != null && !v.seeking && v.playbackRate === 1) {
+        const d = meta.mediaTime - last;
+        if (d > 0.012 && d < 0.5) {
+          gaps.push(d); if (gaps.length > 80) gaps.shift();
+          if (gaps.length >= 8) {
+            const lo = Math.min(...gaps), near = gaps.filter(g => g < lo * 1.6).sort((x, y) => x - y);
+            byGap = near[near.length >> 1]; update();
+          }
+        }
+      }
+      last = meta.mediaTime;
+      if (root) v.requestVideoFrameCallback(cb);
+    };
+    v.requestVideoFrameCallback(cb);
+    v.addEventListener('seeking', () => { last = null; });
+  }
+}
+
+function setRate(r, announce = false) {
+  rate = r;
+  for (const x of $$('#mrate button', root)) x.setAttribute('aria-pressed', +x.dataset.r === r);
+  if (multi) multi.setRate(r);
+  const v = $('#v', root);
+  v.playbackRate = v.defaultPlaybackRate = r;
+  if (announce) toast(`Speed ${r}×`, 1200);
+}
+
+function nextEvent(dir) {
+  if (!tl || playhead == null) return;
+  const evs = tl.events;
+  const e = dir > 0 ? evs.find(x => x.start > playhead + 4) : [...evs].reverse().find(x => x.start < playhead - 1);
+  if (e) seek(e.start - 3, true);
+  else toast(dir > 0 ? 'No later events this day' : 'No earlier events this day', 1800);
+}
+
+// Start of the next (or previous) stretch of movement, detected or not. A stretch starts
+// after at least 10 s of quiet; very faint flicker (under 0.03% of the picture) is ignored.
+function nextMotion(dir) {
+  if (!mDay || playhead == null) return;
+  const L = mDay.levels, st = mDay.step, on = i => L[i] >= 3;
+  const starts = i => on(i) && !on(i - 1) && !on(i - 2);
+  // Searching forward starts just past the playhead's own stretch (we land 2 s before a start).
+  let i = Math.floor((playhead - mDay.start) / st);
+  if (dir > 0) { for (i = Math.floor((playhead + 3 - mDay.start) / st) + 1; i < L.length; i++) if (starts(i)) break; }
+  else { for (i -= 2; i >= 0; i--) if (starts(i)) break; }
+  if (i < 0 || i >= L.length) { toast(dir > 0 ? 'No more movement this day' : 'No earlier movement this day', 1800); return; }
+  seek(mDay.start + i * st - 2, true);
 }
 
 function showMsg(text) {

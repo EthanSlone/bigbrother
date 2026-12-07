@@ -39,7 +39,7 @@ class Retention:
     def run_once(self, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
         stats = {"age": self.enforce_age(now), "disk": self.enforce_disk(), "failed": self.clean_failed(now),
-                 "events": self.prune_events(now), "clips": self.prune_clips(now)}
+                 "events": self.prune_events(now), "clips": self.prune_clips(now), "motion": self.prune_motion(now)}
         if any(stats.values()):
             log.info("retention removed %s", stats)
         return stats
@@ -74,6 +74,18 @@ class Retention:
                     p.unlink(missing_ok=True)
                     removed += 1
         return removed
+
+    def prune_motion(self, now: float) -> int:
+        """The activity graph is kept as long as the longest-kept recordings."""
+        if self.db_path is None:
+            return 0
+        from ..motion_db import MotionLog
+        days = max([self.cfg.storage.retention_days] + [c.record.retention_days or 0 for c in self.cfg.cameras.values()])
+        log_ = MotionLog(self.db_path)
+        try:
+            return log_.delete_older_than(now - days * 86400)
+        finally:
+            log_.close()
 
     def prune_events(self, now: float) -> int:
         """Events, their snapshots, alert pictures and kept clips follow storage.event_retention_days."""

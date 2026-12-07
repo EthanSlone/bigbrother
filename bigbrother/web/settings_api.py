@@ -56,6 +56,10 @@ async def _apply(request: web.Request, op, *args) -> web.Response:
         _old, new, changed = await asyncio.to_thread(op, *args)
     except ConfigError as exc:
         return web.json_response({"error": str(exc)}, status=400)
+    except Exception as exc:  # noqa: BLE001 - say what went wrong instead of a bare 500
+        log.exception("saving settings failed")
+        return web.json_response({"error": f"Couldn't save: {type(exc).__name__}: {exc}. Nothing was changed. "
+                                           "Details are in the web log (docker compose logs web)."}, status=500)
     ctx.cfg = new
     if ctx.playback is not None:
         ctx.playback.segment_seconds = {c.id: c.record.segment_seconds for c in new.cameras.values()}

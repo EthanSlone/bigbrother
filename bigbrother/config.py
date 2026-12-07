@@ -418,11 +418,12 @@ def _camera_alert(raw: Any, base: CameraAlertSettings, where: str) -> CameraAler
             raise ConfigError(f"{where}.{key} must be a list of names")
     return CameraAlertSettings(
         enabled=bool(raw.get("enabled", base.enabled)),
-        labels=tuple(raw["labels"]) if "labels" in raw else base.labels,
-        zones=tuple(raw["zones"]) if "zones" in raw else base.zones,
+        # An empty `zones:` line (null) means the same as leaving it out.
+        labels=tuple(raw["labels"]) if raw.get("labels") is not None else base.labels,
+        zones=tuple(raw["zones"]) if raw.get("zones") is not None else base.zones,
         cooldown_seconds=_as_int(raw.get("cooldown_seconds", base.cooldown_seconds),
                                  f"{where}.cooldown_seconds", 0),
-        schedule=_schedule(raw["schedule"], f"{where}.schedule") if "schedule" in raw else base.schedule,
+        schedule=_schedule(raw["schedule"], f"{where}.schedule") if raw.get("schedule") is not None else base.schedule,
     )
 
 

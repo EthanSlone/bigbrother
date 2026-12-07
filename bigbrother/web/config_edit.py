@@ -117,11 +117,17 @@ def _merge(target: CommentedMap, key: str, value: Any) -> None:
     if value is None or (value in ({}, []) and key in ("zones", "masks", "schedule", "arm_schedule")):
         target.pop(key, None)
         return
-    if isinstance(value, dict) and isinstance(target.get(key), CommentedMap) and key not in ("zones", "masks"):
-        sub = target[key]
+    if isinstance(value, dict) and key not in ("zones", "masks"):
+        # Merge key by key, also into a section that doesn't exist yet, so a null inside a new
+        # section is left out rather than written as an empty value.
+        sub = target.get(key)
+        if not isinstance(sub, CommentedMap):
+            sub = CommentedMap()
         for k, v in value.items():
             _merge(sub, k, v)
-        if not sub:
+        if sub:
+            target[key] = sub
+        else:
             target.pop(key, None)
         return
     target[key] = _to_yaml_value(key, value)

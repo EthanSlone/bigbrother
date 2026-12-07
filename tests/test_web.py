@@ -534,3 +534,21 @@ def test_required_two_factor_and_cookie_renewal(tmp_path):
             assert "bb_session" not in r.cookies     # only when the session actually moved
 
     _run(go())
+
+
+def test_alert_rules_save_on_a_camera_without_an_alert_section(tmp_path):
+    """Regression: first alert save on a camera with no `alert:` yet wrote `zones: null` and crashed."""
+    from bigbrother.config import parse_config
+    from bigbrother.web.config_edit import ConfigEditor
+    p = tmp_path / "cameras.yml"
+    p.write_text("cameras:\n  backdeck:\n    streams: {main: \"rtsp://h/1\"}\n    detect: {species: true}\n")
+    ed = ConfigEditor(p)
+    _, new, changed = ed.save_camera("backdeck", {"alert": {"enabled": True, "labels": ["person", "raccoon"],
+                                                            "zones": None, "cooldown_seconds": 60, "schedule": None}})
+    a = new.cameras["backdeck"].alert
+    assert a.labels == ("person", "raccoon") and a.zones == () and changed == {"alerter"}
+    assert "zones" not in p.read_text() and "schedule" not in p.read_text()
+    # an empty `zones:` written by hand reads as "no zones" too
+    c = parse_config({"cameras": {"b": {"streams": {"main": "rtsp://h/1"},
+                                        "alert": {"labels": ["person"], "zones": None, "schedule": None}}}})
+    assert c.cameras["b"].alert.zones == ()

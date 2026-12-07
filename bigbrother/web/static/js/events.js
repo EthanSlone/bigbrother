@@ -212,6 +212,7 @@ async function openFromRoute(route) {
       <div>When<b>${esc(dayName(e.start_ts))}, ${timeSec(e.start_ts)}</b></div>
       <div>How long<b>${e.end_ts ? esc(duration(e.start_ts, e.end_ts)) : 'Still in view'}</b></div>
       <div>Confidence<b>${Math.round(e.median_score * 100)}% typical, ${Math.round(e.top_score * 100)}% best</b></div>
+      ${e.species ? `<div>Identified as<b>${esc(e.species)}</b></div>` : ''}
       ${e.zones.length ? `<div>Zones<b>${e.zones.map(z => esc(z.replace(/_/g, ' '))).join(', ')}</b></div>` : ''}
       ${e.stationary ? '<div>Movement<b>Stationary</b></div>' : ''}
       <div>Alert<b>${a ? esc(ALERT_TEXT[a.status] || a.status) : 'None'}${a && a.reason && a.status !== 'sent' ? `: ${esc(a.reason)}` : ''}</b></div>
@@ -266,7 +267,8 @@ async function openFromRoute(route) {
   tryClip();
 }
 
-const WRONG_CHOICES = ['person', 'car', 'truck', 'bus', 'motorcycle', 'bicycle', 'dog', 'cat', 'bird', 'other'];
+const WRONG_CHOICES = ['person', 'car', 'truck', 'bus', 'motorcycle', 'bicycle', 'dog', 'cat', 'bird',
+  'raccoon', 'opossum', 'skunk', 'fox', 'deer', 'rabbit', 'squirrel', 'other'];
 function drawReview(el, e) {
   const f = e.feedback;
   el.innerHTML = `<span class="q">Was this right?</span>

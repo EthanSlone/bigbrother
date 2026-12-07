@@ -497,3 +497,147 @@ def test_new_car_must_move_before_alerting(tmp_path):
     off = parse_config({"alerts": {"vehicles_must_move": False},
                         "cameras": {"front": {"streams": {"main": "rtsp://h/1"}, "alert": {"labels": ["car"]}}}})
     assert evaluate(ev, off.cameras["front"], off.alerts, True, None, 0, now).alert
+
+
+# -- species check ----------------------------------------------------------
+
+LABEL_LINES = [
+    "a;;;;;;blank",
+    "b;mammalia;carnivora;procyonidae;procyon;lotor;common raccoon",
+    "c;mammalia;carnivora;procyonidae;;;procyonidae family",
+    "d;mammalia;carnivora;felidae;felis;catus;domestic cat",
+    "e;mammalia;didelphimorphia;didelphidae;didelphis;virginiana;virginia opossum",
+    "f;aves;;;;;bird",
+]
+
+
+def _species_model(tmp_path, logits):
+    import numpy as np
+    from bigbrother.detector.species import SpeciesModel
+    d = tmp_path / "models" / "speciesnet"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "labels.txt").write_text("\n".join(LABEL_LINES) + "\n")
+    seen = []
+
+    def compiled(x):
+        seen.append(x.shape)
+        return [np.array([logits], np.float32)]
+    m = SpeciesModel(tmp_path / "models", compiled=compiled)
+    return m, seen
+
+
+def test_species_kinds_from_taxonomy():
+    from bigbrother.detector.species import kind_of
+    assert [kind_of(x) for x in LABEL_LINES] == [None, "raccoon", "raccoon", "cat", "opossum", "bird"]
+    assert kind_of("x;mammalia;carnivora;mephitidae;mephitis;mephitis;striped skunk") == "skunk"
+    assert kind_of("x;mammalia;carnivora;canidae;canis;latrans;coyote") == "coyote"
+    assert kind_of("x;mammalia;primates;hominidae;homo;sapiens;human") is None
+
+
+def test_species_answer_adds_up_related_labels(tmp_path):
+    import numpy as np
+    # raccoon species 40% + raccoon family 25% beat cat 30%: raccoon, even though no single
+    # raccoon label is the top answer on its own... and the input is a 480x480 RGB crop.
+    p = np.array([0.02, 0.40, 0.25, 0.30, 0.02, 0.01])
+    m, seen = _species_model(tmp_path, np.log(p))
+    frame = np.zeros((360, 640, 3), np.uint8)
+    a = m.classify(frame, (100, 100, 180, 160))
+    assert a.kind == "raccoon" and abs(a.score - 0.65) < 0.01 and a.top == "common raccoon"
+    assert seen == [(1, 480, 480, 3)]
+    m2, _ = _species_model(tmp_path / "b", np.log(np.array([0.5, 0.2, 0.1, 0.1, 0.05, 0.05])))
+    assert m2.classify(frame, (100, 100, 180, 160)).kind is None      # mostly "blank": not sure
+
+
+def test_animal_event_is_relabelled_and_alerts_wait_for_it(tmp_path):
+    import datetime as dt
+    import numpy as np
+    from bigbrother.alerts.rules import evaluate
+    from bigbrother.detector.species import SpeciesWorker
+    m, _ = _species_model(tmp_path, np.log(np.array([0.02, 0.80, 0.10, 0.05, 0.02, 0.01])))
+    worker = SpeciesWorker(m)
+    worker.start()
+    store, pub = EventStore(tmp_path / "db.sqlite"), Recorder()
+    settings = DetectSettings(min_frames=3, threshold=0.6, species=True)
+    em, tr = EventManager("back", settings, store, tmp_path, pub, species=worker), Tracker()
+    frame = np.zeros((360, 640, 3), np.uint8)
+    ts = 0.0
+    for i in range(12):
+        ended = tr.update([det("cat", 0.85, 100 + i * 10, 150, 60, 40)], ts)
+        em.process(tr.tracks, ended, frame, ts)
+        ts += 0.2
+        if i == 3:
+            import time
+            time.sleep(0.3)     # let the worker answer
+    events = [p for t, p, _ in pub.msgs if t == "events"]
+    start, last = events[0]["event"], events[-1]["event"]
+    assert start["label"] == "cat" and start["species_pending"]
+    assert last["label"] == "raccoon" and not last["species_pending"] and "common raccoon" in last["species"]
+    assert store.recent()[0].label == "raccoon" and store.recent()[0].species.startswith("common raccoon")
+    cfg = parse_config({"cameras": {"back": {"streams": {"main": "rtsp://h/1"},
+                                             "alert": {"labels": ["raccoon"]}}}})
+    now = dt.datetime(2026, 1, 1, 23)
+    d = evaluate(start, cfg.cameras["back"], cfg.alerts, True, None, 0, now)
+    assert not d.alert and d.reason == "identifying the animal"
+    assert evaluate({**last, "moved": True}, cfg.cameras["back"], cfg.alerts, True, None, 0, now).alert
+    from bigbrother.detector.tracker import group_of
+    assert group_of("raccoon") == "animal"      # so the second opinion looks for an animal
+    worker.stop()
+
+
+def test_species_model_runs_a_saved_openvino_model(tmp_path):
+    """The real loading path: an OpenVINO model saved like species-model saves it."""
+    import numpy as np
+    import openvino as ov
+    from openvino import opset13 as ops
+    from bigbrother.detector.species import SpeciesModel, installed
+    d = tmp_path / "speciesnet"
+    d.mkdir()
+    (d / "labels.txt").write_text("\n".join(LABEL_LINES) + "\n")
+    assert not installed(tmp_path)
+    # Stand-in network: NHWC 480x480x3 in, one logit per label out; bright crops -> raccoon.
+    x = ops.parameter([1, 480, 480, 3], np.float32, name="input")
+    mean = ops.reduce_mean(x, np.array([1, 2, 3], np.int64), keep_dims=False)          # (1,)
+    w = ops.constant(np.array([[0, 9, 2, 0, 0, 0]], np.float32))                        # (1, 6)
+    logits = ops.matmul(ops.unsqueeze(mean, np.array([1], np.int64)), w, False, False)  # (1, 6)
+    ov.save_model(ov.Model([logits], [x]), str(d / "classifier.xml"))
+    assert installed(tmp_path)
+    m = SpeciesModel(tmp_path, threads=1)
+    frame = np.full((360, 640, 3), 255, np.uint8)
+    a = m.classify(frame, (100, 100, 200, 180))
+    assert a.kind == "raccoon" and a.top == "common raccoon" and a.score > 0.99
+
+
+def test_species_setup_unpacks_archives_and_explains_refusals(tmp_path):
+    import io
+    import tarfile
+    import threading
+    import zipfile
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from bigbrother.detector.species_setup import _download, _extract
+    info = b'{"classifier": "c.pt", "classifier_labels": "labels.txt", "type": "always_crop"}'
+    tgz = tmp_path / "a.tar.gz"
+    with tarfile.open(tgz, "w:gz") as t:
+        ti = tarfile.TarInfo("speciesnet/info.json"); ti.size = len(info)
+        t.addfile(ti, io.BytesIO(info))
+    assert (_extract(tgz, tmp_path / "x") / "c.pt").name == "c.pt"
+    zp = tmp_path / "a.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("info.json", info)
+    assert _extract(zp, tmp_path / "y") == tmp_path / "y"
+    bad = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad, "w") as z:
+        z.writestr("../escape.txt", b"x")
+    with pytest.raises(SystemExit, match="Unsafe"):
+        _extract(bad, tmp_path / "z")
+
+    class Refuse(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(403); self.end_headers()
+
+        def log_message(self, *a):
+            pass
+    srv = HTTPServer(("127.0.0.1", 0), Refuse)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    with pytest.raises(SystemExit, match="--archive"):
+        _download(f"http://127.0.0.1:{srv.server_port}/x", tmp_path / "out")
+    srv.shutdown()

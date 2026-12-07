@@ -55,6 +55,8 @@ class Event:
     zones: list[str] = field(default_factory=list)
     night: bool = False
     moved: bool = False      # has travelled (vehicles only alert once they have)
+    species: str | None = None        # what SpeciesNet named it, e.g. "common raccoon (93%)"
+    species_pending: bool = False     # an animal still being identified (not stored)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -82,16 +84,18 @@ class EventStore:
             self._db.execute("ALTER TABLE events ADD COLUMN night INTEGER NOT NULL DEFAULT 0")
         if "moved" not in cols:
             self._db.execute("ALTER TABLE events ADD COLUMN moved INTEGER NOT NULL DEFAULT 0")
+        if "species" not in cols:
+            self._db.execute("ALTER TABLE events ADD COLUMN species TEXT")
 
     def save(self, e: Event) -> None:
         with self._lock:
             self._db.execute(
                 "INSERT OR REPLACE INTO events (id, camera, label, start_ts, end_ts, top_score, "
-                "median_score, box, frame_w, frame_h, stationary, snapshot, updated_ts, zones, night, moved) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "median_score, box, frame_w, frame_h, stationary, snapshot, updated_ts, zones, night, moved, species) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (e.id, e.camera, e.label, e.start_ts, e.end_ts, e.top_score, e.median_score,
                  json.dumps(e.box), e.frame_w, e.frame_h, int(e.stationary), e.snapshot, e.updated_ts,
-                 json.dumps(e.zones), int(e.night), int(e.moved)),
+                 json.dumps(e.zones), int(e.night), int(e.moved), e.species),
             )
 
     def close_open(self, now: float) -> int:

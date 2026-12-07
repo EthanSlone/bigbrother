@@ -26,11 +26,26 @@ def _editor(ctx: WebContext) -> ConfigEditor:
     return ctx.editor
 
 
+
+def _species_info() -> dict:
+    """Whether the species check (SpeciesNet) is installed, and the kinds it can name."""
+    import json
+    from ..detector.model_store import MODELS_DIR
+    from ..detector.species import KINDS, MODEL_DIR, installed
+    ok = installed(MODELS_DIR)
+    kinds = list(KINDS)
+    if ok:
+        try:
+            kinds = json.loads((MODELS_DIR / MODEL_DIR / "info.json").read_text()).get("kinds") or kinds
+        except (OSError, ValueError):
+            pass
+    return {"installed": ok, "kinds": kinds}
+
 async def get_config(request: web.Request) -> web.Response:
     ctx = request.app[CTX]
     raw = await asyncio.to_thread(_editor(ctx).read)
     return web.json_response({
-        "raw": raw, "env_vars": env_refs(raw), "objects": OBJECTS, "default_labels": list(DEFAULT_LABELS),
+        "raw": raw, "env_vars": env_refs(raw), "objects": OBJECTS, "default_labels": list(DEFAULT_LABELS), "species": _species_info(),
         "defaults": {"alert_labels": ["person"], "cooldown_seconds": 60},
     })
 

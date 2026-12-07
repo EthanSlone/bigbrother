@@ -31,6 +31,10 @@ LABEL_GROUPS = {"car": "vehicle", "truck": "vehicle", "bus": "vehicle",
                 "motorcycle": "cycle", "bicycle": "cycle",
                 "dog": "animal", "cat": "animal", "bird": "animal", "horse": "animal", "sheep": "animal",
                 "cow": "animal", "bear": "animal"}
+# Kinds the species check can name (raccoon, opossum, ...) are animals too, so the second
+# opinion before an alert looks for an animal, whatever the general model calls it.
+from .species import KINDS as _SPECIES  # noqa: E402
+LABEL_GROUPS.update({k: "animal" for k in _SPECIES if k not in LABEL_GROUPS})
 # People and animals get mixed up at night and at a distance (a dog called a person for a few
 # frames). With label voting, a strongly overlapping detection of the other kind updates the same
 # object and adds a vote, instead of starting a second, wrongly-labelled object.

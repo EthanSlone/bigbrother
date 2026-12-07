@@ -96,6 +96,7 @@ label.field input,label.field select,label.field textarea{font-size:var(--step-0
 
 /* object colours */
 .k-person{--k:var(--lamp)} .k-car,.k-truck,.k-bus,.k-motorcycle,.k-bicycle{--k:var(--cyan)} .k-dog,.k-cat,.k-bird{--k:var(--lilac)}
+.k-raccoon,.k-opossum,.k-skunk,.k-coyote,.k-fox,.k-bobcat,.k-deer,.k-rabbit,.k-groundhog,.k-chipmunk,.k-squirrel,.k-bear,.k-armadillo,.k-weasel{--k:var(--lilac)}
 .kind{display:inline-flex;align-items:center;gap:7px;font-weight:700;text-transform:capitalize}
 .kind::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--k,var(--mist))}
 

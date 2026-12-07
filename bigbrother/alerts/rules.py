@@ -31,6 +31,8 @@ def evaluate(event: dict, cam: Camera, settings: AlertSettings, armed: bool,
         return Decision(False, "alerts are turned off", final=True)
     if not a.enabled:
         return Decision(False, f"alerts are off for {cam.name}", final=True)
+    if event.get("species_pending"):
+        return Decision(False, "identifying the animal")
     if label not in a.labels:
         return Decision(False, f"{label} doesn't alert on this camera (alerts for: {', '.join(a.labels)})")
     if not armed:

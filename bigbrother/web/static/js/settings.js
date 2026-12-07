@@ -205,6 +205,9 @@ function cameraForm(panel, cfg, id) {
           ${[0.5, 0.6, 0.7, 0.8].some(v => Math.abs((det.threshold ?? 0.6) - v) < 0.001) ? '' : `<option value="${det.threshold}" selected>Custom (${det.threshold})</option>`}</select></label></div>
       <label class="check"><input type="checkbox" name="zoom" ${det.zoom !== false ? 'checked' : ''}> Take a closer look at small moving things (finds far-away people; uses more CPU when something small moves)</label>
       <label class="check"><input type="checkbox" name="gate" ${det.motion_gate !== false ? 'checked' : ''}> Only start tracking objects where something moved (ignores look-alikes such as a coat on a chair)</label>
+      <label class="check"><input type="checkbox" name="species" ${det.species ? 'checked' : ''}> Identify animals: raccoons, opossums, skunks, foxes, deer and more (a second model looks at each animal; little extra CPU)</label>
+      ${cfg.species && !cfg.species.installed ? `<p class="hint muted">Needs a one-time install on the server first:
+        <code>docker compose run --rm tools species-model</code>, then restart the detector.</p>` : ''}
     </div>
     <p class="error" role="alert" hidden></p>
     <div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn primary" type="submit">${id ? 'Save camera' : 'Add camera'}</button>
@@ -231,7 +234,7 @@ function cameraForm(panel, cfg, id) {
     const lab = picked($('#labels', f));
     if (!lab.length) { err.textContent = 'Pick at least one object to detect.'; err.hidden = false; return; }
     const body = {name: v.name.trim(), streams, record: {enabled: !!v.record}, detect: {enabled: !!v.detect, labels: lab,
-      motion_sensitivity: v.msens, threshold: +v.strict, zoom: !!v.zoom, motion_gate: !!v.gate}};
+      motion_sensitivity: v.msens, threshold: +v.strict, zoom: !!v.zoom, motion_gate: !!v.gate, species: !!v.species}};
     try {
       if (id) await save('PUT', `/api/config/cameras/${encodeURIComponent(id)}`, body, 'Camera saved');
       else await save('POST', '/api/config/cameras', {id: (v.id || '').trim(), ...body}, 'Camera added');
@@ -309,7 +312,7 @@ async function renderZones(panel, route) {
     const opts = $('#shapeopts', panel);
     const s = shapes[sel];
     if (s && s.kind === 'zone') {
-      const labels = (c.detect && c.detect.labels) || cfg.default_labels;
+      const labels = cameraObjects(c, cfg);
       opts.innerHTML = `<label class="field">Zone name<input type="text" id="zname" value="${esc(s.name || '')}" placeholder="porch"></label>
         <div style="margin-top:10px"><h3>Only count these objects (none picked = all)</h3><div class="chips" id="zobj">${objChips(labels, s.objects || [])}</div></div>`;
       $('#zname', opts).oninput = e => { s.name = e.target.value.trim().toLowerCase().replace(/\s+/g, '_'); drawCanvas(); };
@@ -459,9 +462,16 @@ async function renderAlerts(panel) {
   if (clr) clr.onclick = () => confirm('Remove the app token? Alerts will only be logged until a new one is added.') && putToken('');
 }
 
+// What a camera's events can be called: the objects it detects, plus animal names when it
+// identifies animals.
+export function cameraObjects(c, cfg) {
+  const base = (c.detect && c.detect.labels) || cfg.default_labels;
+  return c.detect && c.detect.species && cfg.species ? [...new Set([...base, ...cfg.species.kinds])] : base;
+}
+
 function alertCard(id, c, defAlert, cfg) {
   const a = {...defAlert, ...(c.alert || {})};
-  const labels = (c.detect && c.detect.labels) || cfg.default_labels;
+  const labels = cameraObjects(c, cfg);
   const alertLabels = a.labels || ['person'];
   const zones = Object.keys(c.zones || {});
   const sched = a.schedule || [];

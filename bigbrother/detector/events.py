@@ -23,6 +23,7 @@ import numpy as np
 
 from ..config import DetectSettings
 from ..events_db import Event, EventStore
+from .species import MAX_LOOKS
 from .tracker import Track, center, iou
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ Publish = Callable[[str, dict, bool], None]  # (topic, payload, retain)
 
 SNAPSHOT_INTERVAL = 2.0  # seconds between snapshot rewrites while an event improves
 SAVE_INTERVAL = 5.0      # seconds between database updates for an ongoing event
+SPECIES_WAIT = 10.0      # alerts wait at most this long for the species check
+SPECIES_GAP = 3.0        # seconds between looks at an improving picture
 PARKED_MEMORY = 36 * 3600  # forget a parking spot nobody has parked in for this long
 PARKED_IOU = 0.5           # how much a vehicle's box must overlap a remembered spot
 
@@ -44,6 +47,13 @@ class _State:
     pending_snapshot: tuple[np.ndarray, tuple] | None = None
     parking_checked: bool = False
     parked_saved: float | None = None
+    # species check
+    species_kind: str | None = None     # our label once SpeciesNet has clearly named it
+    species_score: float = 0.0
+    species_looks: int = 0
+    species_asked: float | None = None  # when the latest look was asked for (None: no look running)
+    species_last: float | None = None   # when the latest look started
+    species_answer: object = None       # set by the worker thread, applied on the next frame
 
 
 def snapshot_quality(track: Track, frame_w: int, frame_h: int) -> float:
@@ -59,7 +69,7 @@ def snapshot_quality(track: Track, frame_w: int, frame_h: int) -> float:
 
 class EventManager:
     def __init__(self, camera: str, settings: DetectSettings, store: EventStore, data_dir: Path,
-                 publish: Publish):
+                 publish: Publish, species=None):
         self.camera = camera
         self.settings = settings
         self.store = store
@@ -71,6 +81,7 @@ class EventManager:
         self._counts: dict[str, int] = {}
         self.filtered = 0  # tracks that never became events
         self.started = 0
+        self.species = species if settings.species else None   # SpeciesWorker, shared by all cameras
         # Remembered parking spots (normalized boxes): a vehicle found again in one starts out
         # parked, instead of looking like a new arrival because its track was lost for a while
         # (someone walked in front, infrared at night, a restart). Seeded from recent events.
@@ -131,6 +142,46 @@ class EventManager:
         return t.median_score >= threshold or (
             t.top_score >= min(0.95, threshold + 0.2) and t.hits >= min_frames)
 
+    # -- species check ---------------------------------------------------
+    def _ask_species(self, t: Track, st: "_State", frame: np.ndarray, ts: float) -> bool:
+        if (self.species is None or t.group != "animal" or st.species_asked is not None
+                or st.species_looks >= MAX_LOOKS or (st.species_looks and st.species_score >= 0.9)):
+            return False
+        if st.species_last is not None and ts - st.species_last < SPECIES_GAP:
+            return False
+
+        def done(answer, st=st):
+            st.species_answer = answer          # picked up by the camera thread
+        if not self.species.submit(frame, t.box, done):
+            return False                         # busy: carry on with the detector's label
+        st.species_asked = ts
+        st.species_last = ts
+        st.species_looks += 1
+        return True
+
+    def _apply_species(self, st: "_State", ts: float) -> bool:
+        e = st.event
+        ans, st.species_answer = st.species_answer, None
+        if ans is not None:
+            st.species_asked = None
+            changed = e.species_pending
+            e.species_pending = False
+            if ans.kind and ans.score > st.species_score:
+                st.species_kind, st.species_score = ans.kind, ans.score
+                e.species = f"{ans.top} ({round(ans.top_score * 100)}%)"
+                log.info("[%s] %s identified as %s (%.0f%%; SpeciesNet: %s)", self.camera, e.id, ans.kind,
+                         ans.score * 100, e.species)
+                changed = True
+            elif not st.species_kind and ans.top and e.species is None:
+                e.species = f"not sure: {ans.top} ({round(ans.top_score * 100)}%)"
+                changed = True
+            return changed
+        if e.species_pending and st.species_asked is not None and ts - st.species_asked > SPECIES_WAIT:
+            e.species_pending = False            # don't hold alerts any longer
+            st.species_asked = None
+            return True
+        return False
+
     # -- parked vehicles -------------------------------------------------
     def _parking(self, t: Track, st: "_State", w: int, h: int, ts: float) -> None:
         nb = [t.box[0] / w, t.box[1] / h, t.box[2] / w, t.box[3] / h]
@@ -172,6 +223,8 @@ class EventManager:
             zones=list(t.zones_visited), moved=t.moved,
         )
         st.best_quality = snapshot_quality(t, w, h)
+        if self._ask_species(t, st, frame, ts):
+            st.event.species_pending = True
         self._write_snapshot(st, frame, ts)
         self.store.save(st.event)
         st.last_save = ts
@@ -183,9 +236,11 @@ class EventManager:
     def _ongoing(self, t: Track, st: _State, frame: np.ndarray, w: int, h: int, ts: float) -> None:
         e = st.event
         assert e is not None
-        changed = (t.label != e.label or t.stationary != e.stationary or t.zones_visited != e.zones
-                   or t.moved != e.moved)
-        e.label, e.stationary, e.moved = t.label, t.stationary, t.moved
+        species_changed = self._apply_species(st, ts)
+        label = st.species_kind or t.label
+        changed = (label != e.label or t.stationary != e.stationary or t.zones_visited != e.zones
+                   or t.moved != e.moved or species_changed)
+        e.label, e.stationary, e.moved = label, t.stationary, t.moved
         e.zones = list(t.zones_visited)
         e.top_score, e.median_score = t.top_score, t.median_score
         e.updated_ts = ts
@@ -193,6 +248,7 @@ class EventManager:
         q = snapshot_quality(t, w, h)
         if q > st.best_quality * 1.1:
             st.best_quality = q
+            self._ask_species(t, st, frame, ts)   # a better picture: look again
             e.box = list(t.box)
             if ts - st.last_snapshot >= SNAPSHOT_INTERVAL:
                 self._write_snapshot(st, frame, ts)

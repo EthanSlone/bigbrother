@@ -50,6 +50,7 @@ defaults:
     # thresholds: {dog: 0.5, person: 0.65}   # per-object overrides of threshold
     motion_sensitivity: normal   # very_low (rain, trees) | low | normal | high (small, far movement)
     zoom: true            # closer look at small moving things (finds far-away people; extra CPU then)
+    # species: true      # identify animals (raccoon, opossum, skunk...) with SpeciesNet; see README
     motion_gate: true     # new objects must appear where something moved (ignores look-alikes)
     night_boost: 0.1      # in infrared footage, events and alerts need this much more score
     label_vote: true      # a person/dog mix-up becomes one object with the majority label

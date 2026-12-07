@@ -58,6 +58,7 @@ class DetectSettings:
     thresholds: tuple[tuple[str, float], ...] = ()  # per-object overrides of threshold, e.g. (("dog", 0.5),)
     motion_sensitivity: str = "normal"  # very_low | low | normal | high: how much change counts as motion
     zoom: bool = True          # second look, at full substream resolution, at small moving things
+    species: bool = False      # name the animal (raccoon, opossum, skunk...) with SpeciesNet; see species.py
     motion_gate: bool = True   # new objects must appear where something moved (static look-alikes ignored)
     night_boost: float = 0.1   # in infrared (black-and-white) footage, confirmation needs this much more score
     label_vote: bool = True    # look-alike objects (person/dog/cat) vote on one label instead of splitting
@@ -268,7 +269,7 @@ def _detect_settings(raw: Any, base: DetectSettings, where: str) -> DetectSettin
         raise ConfigError(f"{where} must be a mapping")
     unknown = set(raw) - {"enabled", "fps", "live_fps", "width", "labels", "min_score", "threshold",
                           "min_frames", "thresholds", "motion_sensitivity", "zoom", "motion_gate", "night_boost",
-                          "label_vote"}
+                          "label_vote", "species"}
     if unknown:
         raise ConfigError(f"{where}: unknown key(s) {sorted(unknown)}")
     labels = raw.get("labels", base.labels)
@@ -289,6 +290,7 @@ def _detect_settings(raw: Any, base: DetectSettings, where: str) -> DetectSettin
         motion_gate=bool(raw.get("motion_gate", base.motion_gate)),
         night_boost=_number(raw.get("night_boost", base.night_boost), f"{where}.night_boost", 0, 0.5),
         label_vote=bool(raw.get("label_vote", base.label_vote)),
+        species=bool(raw.get("species", base.species)),
     )
     if settings.motion_sensitivity not in MOTION_SENSITIVITY:
         raise ConfigError(f"{where}.motion_sensitivity must be one of {', '.join(MOTION_SENSITIVITY)}")

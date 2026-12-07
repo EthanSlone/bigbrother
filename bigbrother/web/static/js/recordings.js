@@ -41,7 +41,7 @@ export async function mount(view, route, sh) {
     <dialog class="sheet" id="missdlg" style="width:min(460px,94vw)" aria-labelledby="miss-title"><form class="form" style="padding:18px" method="dialog">
       <h2 id="miss-title" style="font-size:var(--step-1);margin:0">Report a missed detection</h2>
       <p id="miss-when"></p>
-      <label class="field">What was missed<select name="label">${['person', 'car', 'truck', 'motorcycle', 'bicycle', 'dog', 'cat', 'other']
+      <label class="field">What was missed<select name="label">${['person', 'car', 'truck', 'motorcycle', 'bicycle', 'dog', 'cat', 'raccoon', 'opossum', 'skunk', 'other']
         .map(l => `<option value="${l}">${l === 'other' ? 'Something else' : esc(labelName(l))}</option>`).join('')}</select></label>
       <label class="field">Note (optional)<input type="text" name="note" maxlength="300" placeholder="e.g. walked along the fence in the dark"></label>
       <div style="display:flex;gap:10px"><button class="btn primary" value="send">Report it</button><button class="btn quiet" value="cancel">Cancel</button></div>

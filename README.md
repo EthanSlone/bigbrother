@@ -293,6 +293,31 @@ that way on this PC. On the Proxmox server, set `RECORDINGS_PATH` to a path on t
 - **yolox_m:** ~2x slower for a small gain. It's reserved for the Phase 3 "second opinion"
   check before alerts.
 
+## Identifying animals (raccoons and more)
+
+The main model knows 80 everyday things and has no raccoon: it calls one a cat or a dog,
+if it sees it at all. On cameras where you turn on **Identify animals** (Settings →
+Cameras), each animal event's best picture also goes to Google's
+[SpeciesNet](https://github.com/google/cameratrapai) (Apache-2.0), trained on tens of
+millions of wildlife-camera pictures, much of it night infrared. When it's clearly one of
+these, the event is relabelled: raccoon, opossum, skunk, coyote, fox, bobcat, deer, rabbit,
+groundhog, chipmunk, squirrel, bear, armadillo, weasel, bird, cat or dog. The event shows
+what SpeciesNet said ("Identified as common raccoon (93%)"), and you can alert on the animal,
+e.g. only raccoons on the back cameras at night.
+
+- It runs in the background, only for animals, up to 3 times per event as the picture
+  improves. Alerts for an animal wait for it (at most 10 s).
+- Install once (downloads ~200 MB from Kaggle, converts it to OpenVINO with a temporary copy
+  of PyTorch, and checks the conversion), then restart the detector:
+  ```bash
+  docker compose run --rm tools species-model
+  docker compose restart detector
+  ```
+  If Kaggle refuses the download, get the PyTorch `v4.0.3a` file from
+  https://www.kaggle.com/models/google/speciesnet in a browser, put it in `./config`, and
+  run `docker compose run --rm tools species-model --archive /config/<file>`.
+- In cameras.yml: `detect: {species: true}`.
+
 ## Alerts
 
 The **alerter** service listens for detector events and, for each one, decides, verifies

@@ -103,11 +103,12 @@ services:
       - ./config:/config        # read-write: settings edited in the app are saved here
       - data:/data
       - ${RECORDINGS_PATH:-recordings}:/recordings:ro
+      - models:/models:ro       # only to tell whether the species check is installed
     ports:
       - "${WEB_PORT:-8090}:8090"
     depends_on: [go2rtc, mosquitto]
 
-  # One-off commands: `docker compose run --rm tools configure|probe|fakecam|evaluate|test-alert`
+  # One-off commands: `docker compose run --rm tools configure|probe|fakecam|evaluate|test-alert|species-model`
   tools:
     logging: *logging
     build: .

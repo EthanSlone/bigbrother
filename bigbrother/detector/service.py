@@ -38,7 +38,7 @@ class ViewState:
 
 class CameraWorker(threading.Thread):
     def __init__(self, cam: Camera, url: str, model, store: EventStore, data_dir: Path, publish,
-                 motion_log=None):
+                 motion_log=None, species=None):
         super().__init__(name=f"detect-{cam.id}", daemon=True)
         self.cam = cam
         self.motion_log = motion_log   # activity graph on the Recordings timeline
@@ -48,7 +48,7 @@ class CameraWorker(threading.Thread):
         self.source = FrameSource(cam.id, url, decode_fps, s.width)
         self._every = max(1, round(decode_fps / s.fps))
         self._next_seq = 0
-        self.events = EventManager(cam.id, s, store, data_dir, publish)
+        self.events = EventManager(cam.id, s, store, data_dir, publish, species=species)
         self.pipeline = Pipeline(cam.id, s, model, self.events, zones=cam.zones,
                                  motion_masks=cam.motion_masks, object_masks=cam.object_masks)
         self.tracker = self.pipeline.tracker
@@ -117,6 +117,23 @@ class CameraWorker(threading.Thread):
         }
 
 
+def _species_worker(cfg: Config):
+    """The species check (SpeciesNet), when a camera asks for it and the model is installed."""
+    from .model_store import MODELS_DIR
+    from .species import SpeciesModel, SpeciesWorker, installed
+    wanted = [c.id for c in cfg.cameras.values() if c.detect.enabled and c.detect.species]
+    if not wanted:
+        return None
+    if not installed(MODELS_DIR):
+        log.warning("identify animals is on for %s, but SpeciesNet isn't installed: run "
+                    "`docker compose run --rm tools species-model`", ", ".join(wanted))
+        return None
+    worker = SpeciesWorker(SpeciesModel(MODELS_DIR, threads=4))
+    worker.start()
+    log.info("identifying animals on %s (SpeciesNet)", ", ".join(wanted))
+    return worker
+
+
 def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
         recordings_root: Path = Path("/recordings")) -> None:
     stop = threading.Event()
@@ -148,6 +165,7 @@ def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
 
     from ..motion_db import MotionLog
     motion_log = MotionLog(db_path)
+    species = _species_worker(cfg)
     workers = []
     for cam in cfg.cameras.values():
         if not cam.detect.enabled:
@@ -155,7 +173,7 @@ def run(cfg: Config, data_dir: Path, db_path: Path, viewer_port: int,
             continue
         if not cam.sub:
             log.warning("[%s] no substream: detecting on the main stream (more CPU)", cam.id)
-        w = CameraWorker(cam, cfg.restream_url(cam.detect_stream), model, store, data_dir, publish, motion_log)
+        w = CameraWorker(cam, cfg.restream_url(cam.detect_stream), model, store, data_dir, publish, motion_log, species)
         w.start()
         workers.append(w)
 

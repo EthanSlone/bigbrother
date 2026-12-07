@@ -274,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     ev.add_argument("--backend", default="openvino")
     ev.set_defaults(func=_evaluate)
 
+    sp = sub.add_parser("species-model", help="install SpeciesNet for identifying animals (raccoons...)")
+    sp.add_argument("--archive", help="a SpeciesNet PyTorch download you fetched yourself")
+    sp.add_argument("--models", default=os.environ.get("BB_MODELS", "/models"))
+    sp.set_defaults(func=lambda a: __import__("bigbrother.detector.species_setup", fromlist=["install"]).install(
+        Path(a.models), Path(a.archive) if a.archive else None))
     mo = sub.add_parser("models", help="download built-in detection models")
     mo.add_argument("names", nargs="*")
     mo.set_defaults(func=_models)

@@ -13,6 +13,8 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web
 
+from ..detector.species import KINDS as SPECIES_KINDS
+
 from .app import CTX, SESSION, WebContext
 
 log = logging.getLogger(__name__)
@@ -40,7 +42,8 @@ def camera_dict(cam) -> dict:
         "id": cam.id, "name": cam.name,
         "main": cam.main_stream, "sub": cam.sub_stream,
         "record": cam.record.enabled, "detect": cam.detect.enabled,
-        "labels": list(cam.detect.labels),
+        # what its events can be called: animal names too when it identifies animals
+        "labels": list(dict.fromkeys(list(cam.detect.labels) + (list(SPECIES_KINDS) if cam.detect.species else []))),
         "alert": {"enabled": cam.alert.enabled, "labels": list(cam.alert.labels), "zones": list(cam.alert.zones)},
         "zones": sorted(cam.zones),
     }
